@@ -400,9 +400,9 @@ class Client:
         self._proxy = proxy
         self._server_subs: Dict[str, _ServerSubscription] = {}
         # Server-side publications whose handler is running: channel ->
-        # (connection, offset). Committed when the connection ends during the
-        # handler, so the next connect recovers after them.
-        self._server_pending: Dict[str, Tuple[int, int]] = {}
+        # (connection, offset, epoch). Committed when the connection ends during
+        # the handler, so the next connect recovers after them.
+        self._server_pending: Dict[str, Tuple[int, int, str]] = {}
         # Channel compaction: numeric channel ID -> subscription, used to route
         # pushes that carry an ID instead of the string channel name. IDs are
         # scoped to a server session — the registry is dropped when the connected
@@ -996,8 +996,11 @@ class Client:
     async def _process_server_publication(self, channel: str, pub: Any):
         publication = self._publication_from_proto(pub)
         connection = self._transport_id
+        # The first publication of a stream carries its epoch: the subscribe
+        # result may not have had one to give yet (no stream existed before).
+        epoch = pub.get("epoch", "")
         if publication.offset > 0:
-            self._server_pending[channel] = (connection, publication.offset)
+            self._server_pending[channel] = (connection, publication.offset, epoch)
         failures = self._handler_failures
         try:
             await self._ev.on_publication(
@@ -1016,6 +1019,8 @@ class Client:
         server_sub = self._server_subs.get(channel)
         if publication.offset > 0 and server_sub and self._transport_id == connection:
             server_sub.offset = publication.offset
+            if epoch:
+                server_sub.epoch = epoch
 
     def _clear_connecting_state(self) -> None:
         self._reconnect_attempts = 0
@@ -1987,10 +1992,12 @@ class Client:
 
         previous_state = self.state
         # Server-side publications being handled count as delivered.
-        for channel, (connection, offset) in self._server_pending.items():
+        for channel, (connection, offset, epoch) in self._server_pending.items():
             server_sub = self._server_subs.get(channel)
             if connection == self._transport_id and server_sub is not None:
                 server_sub.offset = offset
+                if epoch:
+                    server_sub.epoch = epoch
         self._server_pending.clear()
         # Abandons the attempt in progress, or the connection.
         self._transport_id += 1
@@ -2458,11 +2465,11 @@ class Subscription:
         # token and state requests, subscribe replies and refresh steps check it
         # and stop when theirs is over.
         self._attempt: int = 0
-        # The publication an event handler is processing, as (session, offset):
-        # it counts as delivered when the subscription leaves the session during
-        # the handler (e.g. unsubscribe() + subscribe() from it), so the next
-        # subscribe recovers after it.
-        self._pending: Optional[Tuple[int, int]] = None
+        # The publication an event handler is processing, as (session, offset,
+        # epoch): it counts as delivered when the subscription leaves the session
+        # during the handler (e.g. unsubscribe() + subscribe() from it), so the
+        # next subscribe recovers after it.
+        self._pending: Optional[Tuple[int, int, str]] = None
         # The subscribe flow in progress, as (connection, attempt).
         self._inflight: Optional[Tuple[int, int]] = None
 
@@ -2589,8 +2596,16 @@ class Subscription:
     def _commit_pending(self) -> None:
         # Called when the subscribed session ends.
         if self._pending is not None and self._pending[0] == self._attempt:
-            self._offset = self._pending[1]
+            self._set_position(self._pending[1], self._pending[2])
         self._pending = None
+
+    def _set_position(self, offset: int, epoch: str) -> None:
+        # Position after a publication. The first publication of a stream carries
+        # its epoch: the subscribe result may not have had one to give yet (no
+        # stream existed before). Other publications carry none.
+        self._offset = offset
+        if epoch:
+            self._epoch = epoch
 
     def _clear_subscribed_state(self) -> None:
         if self._refresh_timer:
@@ -2810,8 +2825,9 @@ class Subscription:
             publication.data = new_data
             self._prev_data = prev_data
 
+        epoch = pub.get("epoch", "")
         if publication.offset > 0:
-            self._pending = (session, publication.offset)
+            self._pending = (session, publication.offset, epoch)
         client = self._client
         failures = client._handler_failures if client is not None else 0
         try:
@@ -2827,7 +2843,7 @@ class Subscription:
         # session it belongs to: handlers aren't cancelled, and one that finishes
         # after its session ended must not move the position (possibly back).
         if publication.offset > 0 and self._session_current(session):
-            self._offset = publication.offset
+            self._set_position(publication.offset, epoch)
 
     def _need_recover(self):
         return self._recover

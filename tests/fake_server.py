@@ -31,6 +31,8 @@ How to extend (most→least common):
       server.drop_command = lambda cmd: cmd.HasField("subscribe")
   - Send anything the protocol allows:
       await server.send_push(some_protocol_push)
+  - Send a field the generated protocol module lacks (JSON mode only):
+      await server.send_json({"push": {"channel": "news", "pub": {...}}})
   - Drive a reconnect:                await server.close_connection()
   - Assert on what the client sent:   server.received / server.last_subscribe()
   - Assert on handshake headers:      server.request_headers
@@ -259,6 +261,13 @@ class FakeCentrifugoServer:
             raw = reply.SerializeToString()
             data += _varint_encode(len(raw)) + raw
         await self._current_ws.send(data)
+
+    async def send_json(self, obj):
+        """Send a raw JSON reply (a dict) to the active connection. JSON mode
+        only: for fields the generated protocol module lacks, which can't be
+        set on a protobuf message."""
+        assert not self._use_protobuf, "send_json requires use_protobuf=False"
+        await self._current_ws.send(json.dumps(obj))
 
     async def send_push(self, push):
         """Send a raw push (wrapped in a reply) to the active connection."""
