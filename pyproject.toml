@@ -59,7 +59,7 @@ dynamic = ["version"]
 
 [project.optional-dependencies]
 dev = [
-    "ruff~=0.16.1",
+    "ruff~=0.17.8",
     "pre-commit~=4.6",
 ]
 # Tooling for `make proto`, kept out of dev: grpcio-tools pins protobuf<6 and
@@ -135,8 +135,8 @@ ignore = [
     # Ruff's preview suppression syntax (`# ruff: ignore[rule-name]`) is not used
     # here - plain `# noqa` comments are understood by every other tool as well.
     "noqa-comments",
-    "too-many-arguments", # Aligns with other SDKs.
-    "too-many-positional-arguments", # Aligns with other SDKs.
+    "too-many-parameters", # Aligns with other SDKs.
+    "too-many-positional-parameters", # Aligns with other SDKs.
     "complex-structure", # TODO: solve this one.
     "too-many-return-statements", # TODO: solve this one.
     "too-many-statements", # TODO: solve this one.
@@ -153,6 +153,6 @@ ignore = [
 ]
 "example.py" = [
     "hardcoded-password-string", # Yes, token is hard-coded in the example.
-    "no-self-use", # Seems fine for the example.
+    "unused-self", # Seems fine for the example.
     "unused-async", # Token callbacks are awaited by the SDK, they must be async.
 ]
