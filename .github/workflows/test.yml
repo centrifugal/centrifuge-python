@@ -20,42 +20,42 @@ jobs:
             python-version: "3.10"
             # websockets 17.x requires Python >= 3.11.
             websockets-version: "16.1.1"
-            protobuf-version: "7.35.1"
+            protobuf-version: "7.37.1"
           - os: ubuntu-latest
             python-version: "3.11"
-            websockets-version: "17.0.1"
-            protobuf-version: "7.35.1"
+            websockets-version: "17.4"
+            protobuf-version: "7.37.1"
           - os: ubuntu-latest
             python-version: "3.12"
-            websockets-version: "17.0.1"
-            protobuf-version: "7.35.1"
+            websockets-version: "17.4"
+            protobuf-version: "7.37.1"
           - os: ubuntu-latest
             python-version: "3.13"
-            websockets-version: "17.0.1"
-            protobuf-version: "7.35.1"
+            websockets-version: "17.4"
+            protobuf-version: "7.37.1"
           - os: ubuntu-latest
             python-version: "3.14"
-            websockets-version: "17.0.1"
-            protobuf-version: "7.35.1"
+            websockets-version: "17.4"
+            protobuf-version: "7.37.1"
 
           # Every supported websockets major (17.x is covered above).
           - os: ubuntu-latest
             python-version: "3.13"
             websockets-version: "15.0"
-            protobuf-version: "7.35.1"
+            protobuf-version: "7.37.1"
           - os: ubuntu-latest
             python-version: "3.13"
             websockets-version: "16.1.1"
-            protobuf-version: "7.35.1"
+            protobuf-version: "7.37.1"
 
           # Every supported protobuf major (7.x is covered above).
           - os: ubuntu-latest
             python-version: "3.13"
-            websockets-version: "17.0.1"
+            websockets-version: "17.4"
             protobuf-version: "5.29.6"
           - os: ubuntu-latest
             python-version: "3.13"
-            websockets-version: "17.0.1"
+            websockets-version: "17.4"
             protobuf-version: "6.33.6"
 
           # The oldest supported everything.
