@@ -478,6 +478,7 @@ class Client:
         delta: Optional[DeltaType] = None,
         tags_filter: Optional[FilterNode] = None,
         get_state: Optional[Callable[[str], Awaitable[StreamPosition]]] = None,
+        since: Optional[StreamPosition] = None,
     ) -> "Subscription":
         """Creates new subscription to channel. If subscription already exists then
         DuplicateSubscriptionError exception will be raised.
@@ -517,6 +518,14 @@ class Client:
 
         On error, the SDK emits an error event with SUBSCRIPTION_GET_STATE code
         and retries with backoff.
+
+        since is a stream position to start from: the first subscribe recovers
+        publications after it. Later the SDK uses the position it has reached.
+        StreamPosition(offset=0, epoch="") means the beginning of the stream: if the
+        history doesn't go back that far, the subscribed event has recovered False and
+        nothing is recovered. In cache recovery mode it gives the latest publication.
+        Only makes sense in channels with recovery on. With get_state too, since is
+        tried first, and get_state is called only if the server can't recover from it.
         """
         if self.get_subscription(channel):
             raise DuplicateSubscriptionError(
@@ -537,6 +546,7 @@ class Client:
             delta=delta,
             tags_filter=tags_filter,
             get_state=get_state,
+            since=since,
         )
         self._subs[channel] = sub
         return sub
@@ -2421,6 +2431,7 @@ class Subscription:
         delta: Optional[DeltaType] = None,
         tags_filter: Optional[FilterNode] = None,
         get_state: Optional[Callable[[str], Awaitable[StreamPosition]]] = None,
+        since: Optional[StreamPosition] = None,
     ) -> None:
         """Initializes Subscription instance.
         Note: use Client.new_subscription method to create new subscriptions in your app.
@@ -2446,9 +2457,9 @@ class Subscription:
         self._resubscribe_attempts = 0
         self._refresh_timer: Optional[TimerHandle] = None
         self._resubscribe_timer: Optional[TimerHandle] = None
-        self._recover: bool = False
-        self._offset: int = 0
-        self._epoch: str = ""
+        self._recover: bool = since is not None
+        self._offset: int = since.offset if since else 0
+        self._epoch: str = since.epoch if since else ""
         self._prev_data: Optional[Any] = None
         # Numeric channel ID assigned by the server when channel compaction is
         # negotiated. Pushes then carry this ID instead of the channel name.
@@ -2722,6 +2733,11 @@ class Subscription:
             self._recover = True
             self._offset = stream_position.offset
             self._epoch = stream_position.epoch
+        elif self._get_state is None:
+            # The channel has no recovery: don't ask for it again, or every
+            # resubscribe would report a failed one. With get_state the flag stays,
+            # it also says that the state was loaded.
+            self._recover = False
 
         expires = subscribe.get("expires", False)
         if expires:

@@ -1781,6 +1781,61 @@ class TestGetState(unittest.IsolatedAsyncioTestCase):
         await publisher.disconnect()
 
 
+class TestSince(unittest.IsolatedAsyncioTestCase):
+    """The since option against a real server; the rest is in test_since.py."""
+
+    @staticmethod
+    async def _publish(channel, use_protobuf):
+        """Publishes three messages and returns the position of the last one."""
+        publisher = TestGetState._new_client(use_protobuf=use_protobuf)
+        sub = publisher.new_subscription(channel, get_token=test_get_subscription_token)
+        await publisher.connect()
+        await sub.subscribe()
+        for i in range(1, 4):
+            await sub.publish(data=TestGetState._payload(i, use_protobuf))
+        history = await sub.history()
+        await publisher.disconnect()
+        return StreamPosition(offset=history.offset, epoch=history.epoch)
+
+    async def _check(self, position, recovered, expected):
+        for use_protobuf in (False, True):
+            with self.subTest(use_protobuf=use_protobuf):
+                channel = "since_channel" + uuid.uuid4().hex
+                top = await self._publish(channel, use_protobuf)
+                subscribed = asyncio.Future()
+                got = []
+
+                async def on_subscribed(ctx, subscribed=subscribed) -> None:
+                    subscribed.set_result(ctx)
+
+                async def on_publication(ctx, got=got) -> None:
+                    got.append(ctx.pub.data)
+
+                client = TestGetState._new_client(use_protobuf=use_protobuf)
+                sub = client.new_subscription(
+                    channel, get_token=test_get_subscription_token, since=position(top)
+                )
+                sub.events.on_subscribed = on_subscribed
+                sub.events.on_publication = on_publication
+                await client.connect()
+                await sub.subscribe()
+                ctx = await asyncio.wait_for(subscribed, timeout=5)
+                await asyncio.sleep(0.2)
+                await client.disconnect()
+                self.assertTrue(ctx.was_recovering)
+                self.assertEqual(ctx.recovered, recovered)
+                self.assertEqual(got, [TestGetState._payload(i, use_protobuf) for i in expected])
+
+    async def test_recovers_from_position(self) -> None:
+        await self._check(lambda top: StreamPosition(1, top.epoch), True, [2, 3])
+
+    async def test_zero_position_gives_whole_history(self) -> None:
+        await self._check(lambda _top: StreamPosition(0, ""), True, [1, 2, 3])
+
+    async def test_unknown_epoch_is_not_recovered(self) -> None:
+        await self._check(lambda _top: StreamPosition(1, "gone"), False, [])
+
+
 class TestChannelCompaction(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.channel_id = 42
