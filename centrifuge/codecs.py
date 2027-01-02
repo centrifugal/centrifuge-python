@@ -11,6 +11,24 @@ if TYPE_CHECKING:
     from centrifuge import Publication
 
 
+def _message_fields(descriptor):
+    return [field.name for field in descriptor.fields if field.message_type is not None]
+
+
+# noinspection PyUnresolvedReferences
+_REPLY_MESSAGES = _message_fields(protocol.Reply.DESCRIPTOR)
+# noinspection PyUnresolvedReferences
+_PUSH_MESSAGES = _message_fields(protocol.Push.DESCRIPTOR)
+
+
+def _check_objects(value, fields):
+    if not isinstance(value, dict):
+        raise ValueError("a message must be an object")
+    for field in fields:
+        if value.get(field) is not None and not isinstance(value[field], dict):
+            raise ValueError(f"{field} must be an object")
+
+
 class _JsonCodec:
     """_JsonCodec is a default codec for Centrifuge library. It encodes commands using JSON."""
 
@@ -19,8 +37,16 @@ class _JsonCodec:
         return "\n".join(json.dumps(command) for command in commands)
 
     @staticmethod
-    def decode_replies(data):
-        return [json.loads(reply) for reply in data.strip().split("\n")]
+    def decode_replies(data: bytes):
+        """Yields replies one by one: those before data that can't be decoded count."""
+        for line in data.strip().split(b"\n"):
+            reply = json.loads(line.decode())
+            _check_objects(reply, _REPLY_MESSAGES)
+            if not isinstance(reply.get("id", 0), int):
+                raise ValueError("id must be a number")
+            if reply.get("push"):
+                _check_objects(reply["push"], _PUSH_MESSAGES)
+            yield reply
 
     @staticmethod
     def apply_delta_if_needed(prev_data: bytes, pub: "Publication"):
@@ -75,18 +101,19 @@ class _ProtobufCodec:
 
     @staticmethod
     def decode_replies(data: bytes):
-        replies = []
+        """Yields replies one by one: those before data that can't be decoded count."""
         position = 0
         while position < len(data):
             message_length, position = _varint_decode(data, position)
             message_end = position + message_length
+            if message_end > len(data):
+                raise ValueError("the message is cut off")
             message_bytes = data[position:message_end]
             position = message_end
             # noinspection PyUnresolvedReferences
             reply = protocol.Reply()
             reply.ParseFromString(message_bytes)
-            replies.append(MessageToDict(reply, preserving_proto_field_name=True))
-        return replies
+            yield MessageToDict(reply, preserving_proto_field_name=True)
 
     @staticmethod
     def apply_delta_if_needed(prev_data: bytes, pub: "Publication"):

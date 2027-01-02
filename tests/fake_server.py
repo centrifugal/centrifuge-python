@@ -262,6 +262,10 @@ class FakeCentrifugoServer:
             data += _varint_encode(len(raw)) + raw
         await self._current_ws.send(data)
 
+    async def send_raw(self, data, text=None):
+        """Send data that may not be the protocol to the active connection."""
+        await self._current_ws.send(data, text=text)
+
     async def send_json(self, obj):
         """Send a raw JSON reply (a dict) to the active connection. JSON mode
         only: for fields the generated protocol module lacks, which can't be
