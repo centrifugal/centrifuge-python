@@ -2,9 +2,10 @@ import asyncio
 import unittest
 
 import centrifuge.protocol.client_pb2 as protocol
-from centrifuge import Client, SubscriptionState
+from centrifuge import CentrifugeError, Client, SubscriptionState
 from tests.fake_server import FakeCentrifugoServer, _varint_encode
 from tests.test_reconnect import connect_commands, wait_until
+import contextlib
 
 LOGIN_PAGE = "<html>Please log in</html>"
 
@@ -211,3 +212,36 @@ class TestBadData(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(2)
         # About 50 or more with a delay that doesn't grow.
         self.assertIn(len(connect_commands(self.server)), range(2, 21))
+
+    async def test_delay_grows_when_a_command_meets_the_close(self):
+        # The error handler is still running when the client sends a command on the
+        # connection that ended: this doesn't make it an ordinary loss.
+        await self.start(False, min_delay=0.02, max_delay=30)
+
+        send = self.server._send
+
+        async def then_page_and_close(websocket, reply):
+            await send(websocket, reply)
+            await websocket.send(LOGIN_PAGE)
+            await asyncio.sleep(0.01)
+            await websocket.close(1001, "")
+
+        async def on_error(_):
+            self.events.append("error")
+            await asyncio.sleep(0.05)
+
+        async def publish():
+            with contextlib.suppress(CentrifugeError):
+                await self.client.publish("ch", {})
+
+        self.server._send = then_page_and_close
+        self.client.events.on_error = on_error
+        await self.client.connect()
+        publishing = []
+        for _ in range(200):
+            publishing.append(asyncio.create_task(publish()))
+            await asyncio.sleep(0.01)
+        self.assertIn(len(connect_commands(self.server)), range(2, 12))
+        self.assertGreater(self.events.count("error"), 1)
+        await self.client.disconnect()
+        await asyncio.gather(*publishing)

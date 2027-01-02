@@ -401,6 +401,8 @@ class Client:
         self._reconnect_attempts = 0
         # Connections in a row that ended with data that can't be decoded.
         self._bad_data_attempts = 0
+        # The connection that ended this way, by its _transport_id.
+        self._bad_data_connection = 0
         self._connected_at = 0.0
         self._reconnect_timer = None
         self._headers = headers or {}
@@ -685,6 +687,7 @@ class Client:
         if self._transport_id != attempt:
             return
         logger.error("data from the server can't be decoded: %s", e)
+        self._bad_data_connection = attempt
         # Nothing after the data counts, a close either.
         if self._listen_task is not None:
             self._listen_task.cancel()
@@ -705,7 +708,7 @@ class Client:
         if self._transport_id != attempt:
             return
         code = _ConnectingCode.TRANSPORT_CLOSED
-        await self._disconnect(_code_number(code), "bad data", True, bad_data=True)
+        await self._disconnect(_code_number(code), "bad data", True)
 
     async def _connection_attempt(self) -> None:
         """One connection attempt: get a token if needed, open the transport, send
@@ -2015,19 +2018,18 @@ class Client:
                 ClientDisconnectedError(f"command {cmd_id} canceled due to disconnect"),
             )
 
-    def _count_bad_data(self, bad_data: bool) -> None:
+    def _count_bad_data(self) -> None:
         """A faulty server can send bad data after every connect, which alone starts
         the reconnect delay from the minimum: make it grow while connections keep
         ending this way. Called when an established connection ends."""
+        bad_data = self._bad_data_connection == self._transport_id
         if not bad_data or self._loop.time() - self._connected_at > self._max_reconnect_delay:
             self._bad_data_attempts = 0
         if bad_data:
             self._reconnect_attempts = max(self._reconnect_attempts, self._bad_data_attempts)
             self._bad_data_attempts += 1
 
-    async def _disconnect(
-        self, code: int, reason: str, reconnect: bool, bad_data: bool = False
-    ) -> None:
+    async def _disconnect(self, code: int, reason: str, reconnect: bool) -> None:
         """Teardown: close the transport, fail pending commands, move to connecting
         (to reconnect) or disconnected, and emit events. The transport is closed
         before any event, and nothing from it is processed afterwards."""
@@ -2043,7 +2045,7 @@ class Client:
 
         previous_state = self.state
         if previous_state == ClientState.CONNECTED:
-            self._count_bad_data(bad_data)
+            self._count_bad_data()
         # Server-side publications being handled count as delivered.
         for channel, (connection, offset, epoch) in self._server_pending.items():
             server_sub = self._server_subs.get(channel)
