@@ -80,3 +80,48 @@ class TestUnsubscribeWire(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestUnsubscribePushWithoutReason(unittest.IsolatedAsyncioTestCase):
+    # An empty reason is left out of the message: the code alone decides.
+    async def _push(self, code, use_protobuf):
+        server = FakeCentrifugoServer(use_protobuf=use_protobuf)
+        await server.start()
+        self.addAsyncCleanup(server.stop)
+        client = Client(server.url, use_protobuf=use_protobuf, min_reconnect_delay=0.05)
+        self.addAsyncCleanup(client.disconnect)
+        sub = client.new_subscription("ch")
+        events = []
+
+        async def on_event(ctx):
+            events.append((type(ctx).__name__, ctx.code, ctx.reason))
+
+        await client.connect()
+        await sub.subscribe()
+        await sub.ready()
+        sub.events.on_subscribing = on_event
+        sub.events.on_unsubscribed = on_event
+        client.events.on_disconnected = on_event
+
+        push = protocol.Push(channel="ch")
+        push.unsubscribe.code = code
+        await server.send_push(push)
+        for _ in range(100):
+            if events:
+                break
+            await asyncio.sleep(0.01)
+        return events, sub
+
+    async def test_resubscribe_code(self):
+        for use_protobuf in (True, False):
+            with self.subTest(use_protobuf=use_protobuf):
+                events, sub = await self._push(2500, use_protobuf)
+                self.assertEqual(events, [("SubscribingContext", 2500, "")])
+                await asyncio.wait_for(sub.ready(), 1)
+
+    async def test_unsubscribe_code(self):
+        for use_protobuf in (True, False):
+            with self.subTest(use_protobuf=use_protobuf):
+                events, sub = await self._push(2000, use_protobuf)
+                self.assertEqual(events, [("UnsubscribedContext", 2000, "")])
+                self.assertEqual(sub.state, SubscriptionState.UNSUBSCRIBED)

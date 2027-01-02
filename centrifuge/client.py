@@ -2217,15 +2217,17 @@ class Client:
         # message of the frame is processed.
         sub = self._subscribed_sub_for_push(channel, 0)
         code = unsubscribe["code"]
+        # An empty reason is left out of the message.
+        reason = unsubscribe.get("reason", "")
         if sub:
             if code < 2500:
-                await sub._move_unsubscribed(code, unsubscribe["reason"])
+                await sub._move_unsubscribed(code, reason)
             else:
                 if code == _UNSUBSCRIBED_STATE_INVALIDATED:
                     # State invalidated: drop the subscription token and cached
                     # state so the resubscribe obtains a fresh token and re-syncs.
                     sub._invalidate_state()
-                await sub._move_subscribing(code, unsubscribe["reason"])
+                await sub._move_subscribing(code, reason)
         else:
             server_sub = self._server_subs.get(channel)
             if server_sub:
@@ -2781,6 +2783,9 @@ class Subscription:
             )
             return
 
+        # Before the event, as in centrifuge-js: when a slow handler returns, the
+        # subscription may already wait for the retry of a newer subscribe.
+        self._clear_subscribing_state()
         self.state = SubscriptionState.SUBSCRIBED
         session = self._next_attempt()
         self._subscribed_future.set_result(True)
@@ -2828,8 +2833,6 @@ class Subscription:
                 data=self._client._decode_data(subscribe.get("data")),
             ),
         )
-
-        self._clear_subscribing_state()
 
         # The handler may have unsubscribed (or the client disconnected, and the
         # subscription maybe even subscribed again): the recovered publications
