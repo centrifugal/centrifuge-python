@@ -261,6 +261,11 @@ def _validate_proxy(proxy: Union[str, Literal[True], None]) -> None:
         )
 
 
+# How long (in seconds) the error handler may hold up the reconnect after data that
+# can't be decoded.
+_BAD_DATA_HANDLER_TIMEOUT = 1.0
+
+
 class ClientState(Enum):
     """ClientState represents possible states of Client connection."""
 
@@ -394,6 +399,9 @@ class Client:
         self._bound_loop = loop
         self._inflight_commands: Dict[int, _Callback] = {}
         self._reconnect_attempts = 0
+        # Connections in a row that ended with data that can't be decoded.
+        self._bad_data_attempts = 0
+        self._connected_at = 0.0
         self._reconnect_timer = None
         self._headers = headers or {}
         self._ssl_context = ssl_context
@@ -670,6 +678,35 @@ class Client:
                 _code_number(code), f"exception during message handling: {e}", False
             )
 
+    async def _bad_data(self, attempt: int, e: Exception) -> None:
+        """Data that can't be decoded is almost always a proxy or a login page of a
+        network in the way, which goes away: report it and reconnect. Skipping it
+        could lose a message without anyone knowing."""
+        if self._transport_id != attempt:
+            return
+        logger.error("data from the server can't be decoded: %s", e)
+        # Nothing after the data counts, a close either.
+        if self._listen_task is not None:
+            self._listen_task.cancel()
+        # In place of the reader, so a teardown cancels it: a handler that doesn't
+        # end, or waits for the next connection itself, must not hold up the reconnect.
+        self._listen_task = asyncio.create_task(self._reconnect_after_bad_data(attempt))
+        # Before the teardown: what the handler does (disconnect, raise) is then an
+        # ordinary teardown, with all its events.
+        handler = self._ev.on_error
+        await handler(ErrorContext(code=_code_number(_ErrorCode.TRANSPORT_CLOSED), error=e))
+        await self._reconnect_after_bad_data(attempt, 0)
+
+    async def _reconnect_after_bad_data(
+        self, attempt: int, delay: float = _BAD_DATA_HANDLER_TIMEOUT
+    ) -> None:
+        if delay:
+            await asyncio.sleep(delay)
+        if self._transport_id != attempt:
+            return
+        code = _ConnectingCode.TRANSPORT_CLOSED
+        await self._disconnect(_code_number(code), "bad data", True, bad_data=True)
+
     async def _connection_attempt(self) -> None:
         """One connection attempt: get a token if needed, open the transport, send
         the connect command and handle its reply. Every step acts only while the
@@ -816,6 +853,7 @@ class Client:
         self._refresh_required = False
         self.client_id = connect["client"]
         self.state = ClientState.CONNECTED
+        self._connected_at = self._loop.time()
         self._send_pong = connect.get("pong", False)
         self._ping_interval = connect.get("ping", 0)
         if self._ping_interval > 0:
@@ -1081,6 +1119,7 @@ class Client:
 
         self.state = ClientState.CONNECTING
         self._reconnect_attempts = 0
+        self._bad_data_attempts = 0
         self._transition += 1
         transition = self._transition
         if self._connected_future.done():
@@ -1976,7 +2015,19 @@ class Client:
                 ClientDisconnectedError(f"command {cmd_id} canceled due to disconnect"),
             )
 
-    async def _disconnect(self, code: int, reason: str, reconnect: bool) -> None:
+    def _count_bad_data(self, bad_data: bool) -> None:
+        """A faulty server can send bad data after every connect, which alone starts
+        the reconnect delay from the minimum: make it grow while connections keep
+        ending this way. Called when an established connection ends."""
+        if not bad_data or self._loop.time() - self._connected_at > self._max_reconnect_delay:
+            self._bad_data_attempts = 0
+        if bad_data:
+            self._reconnect_attempts = max(self._reconnect_attempts, self._bad_data_attempts)
+            self._bad_data_attempts += 1
+
+    async def _disconnect(
+        self, code: int, reason: str, reconnect: bool, bad_data: bool = False
+    ) -> None:
         """Teardown: close the transport, fail pending commands, move to connecting
         (to reconnect) or disconnected, and emit events. The transport is closed
         before any event, and nothing from it is processed afterwards."""
@@ -1991,6 +2042,8 @@ class Client:
             self._invalidate_connection_state()
 
         previous_state = self.state
+        if previous_state == ClientState.CONNECTED:
+            self._count_bad_data(bad_data)
         # Server-side publications being handled count as delivered.
         for channel, (connection, offset, epoch) in self._server_pending.items():
             server_sub = self._server_subs.get(channel)
@@ -2302,8 +2355,14 @@ class Client:
     async def _process_incoming_data(self, message: bytes, attempt: int) -> None:
         logger.debug("start parsing message: %s", message)
         replies = self._codec.decode_replies(message)
-        logger.debug("got %d replies", len(replies))
-        for reply in replies:
+        while True:
+            try:
+                reply = next(replies, None)
+            except Exception as e:
+                await self._bad_data(attempt, e)
+                return
+            if reply is None:
+                return
             # A message earlier in this frame ended the connection (a disconnect
             # push, or disconnect() called from an event handler): the rest of
             # the frame belongs to it.
@@ -2322,9 +2381,9 @@ class Client:
             try:
                 await self._process_incoming_data(message, attempt)
             except Exception as e:
-                # An event handler of the app raised, or the message can't be
-                # decoded: the client can't know what was applied. It used to stop
-                # reading silently; now it disconnects visibly, as centrifuge-js.
+                # An event handler of the app raised: the client can't know what
+                # was applied. It used to stop reading silently; now it disconnects
+                # visibly, as centrifuge-js.
                 logger.exception("exception during message handling")
                 await self._handler_failed(attempt, e)
                 return
@@ -2333,7 +2392,9 @@ class Client:
         logger.debug("start reading connection")
         while True:
             try:
-                result = await conn.recv()
+                # Not decoded: a text that isn't UTF-8 is data that can't be decoded,
+                # while websockets would close the connection.
+                result = await conn.recv(decode=False)
             except exceptions.ConnectionClosed as e:
                 logger.debug("connection closed with error during recv: %s", e)
                 break
