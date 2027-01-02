@@ -61,6 +61,44 @@ class TestSubscriptionAttempts(unittest.IsolatedAsyncioTestCase):
         sub.events.on_error = on_error
         return sub
 
+    async def test_slow_subscribed_handler_does_not_cancel_newer_retry(self):
+        gate = asyncio.Event()
+        finished = asyncio.Event()
+        subscribes = []
+
+        def on_command(cmd):
+            if not cmd.HasField("subscribe"):
+                return None
+            subscribes.append(cmd)
+            if len(subscribes) != 2:
+                return None
+            reply = protocol.Reply(id=cmd.id)
+            reply.error.code = 100
+            reply.error.message = "internal"
+            reply.error.temporary = True
+            return reply
+
+        async def on_subscribed(_ctx):
+            if not finished.is_set():
+                await gate.wait()  # still running when the connection is lost
+                finished.set()
+
+        self.server.on_command = on_command
+        sub = self._new_sub(min_resubscribe_delay=0.3, max_resubscribe_delay=0.3)
+        sub.events.on_subscribed = on_subscribed
+        await self.client.connect()
+        await sub.subscribe()
+        await sub.ready()
+
+        await self.server.close_connection()
+        # The newer subscribe got a temporary error and waits for its retry.
+        self.assertTrue(await wait_until(lambda: self.errors))
+        gate.set()
+        await asyncio.wait_for(finished.wait(), 1)
+
+        self.assertTrue(await wait_until(lambda: len(subscribes) == 3))
+        self.assertTrue(await wait_until(lambda: sub.state == SubscriptionState.SUBSCRIBED))
+
     async def test_stale_unauthorized_does_not_end_newer_subscription(self):
         getter = Getter()
         sub = self._new_sub(get_token=getter)
