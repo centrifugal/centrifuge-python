@@ -245,3 +245,31 @@ class TestBadData(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(self.events.count("error"), 1)
         await self.client.disconnect()
         await asyncio.gather(*publishing)
+
+    async def test_command_that_meets_the_close(self):
+        # The subscribe is sent when the connection has ended already: what the
+        # server sent before the end, and the code of its close, still count.
+        for name, page, code in (("bad data", LOGIN_PAGE, 1001), ("stop", None, 3500)):
+            with self.subTest(name):
+                await self.start(False, min_delay=0.02, max_delay=30)
+                send = self.server._send
+
+                async def then_close(websocket, reply, send=send, page=page, code=code):
+                    await send(websocket, reply)
+                    if page:
+                        await websocket.send(page)
+                    await websocket.close(code, "")
+
+                self.server._send = then_close
+                await self.client.new_subscription("ch").subscribe()
+                await self.client.connect()
+                await asyncio.sleep(1)
+                connects = len(connect_commands(self.server))
+                events = list(self.events)
+                await self.client.disconnect()
+                if page:
+                    self.assertIn(connects, range(2, 12))
+                    self.assertGreaterEqual(events.count("error"), connects - 1)
+                else:
+                    self.assertEqual(connects, 1)
+                    self.assertEqual(events[-1], "disconnected 3500")

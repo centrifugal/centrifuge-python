@@ -2198,11 +2198,9 @@ class Client:
         try:
             await conn.send(encoded)
         except exceptions.ConnectionClosed as e:
+            # The reader ends the connection: it knows the code, and what the server
+            # sent before the end may still have to be read.
             logger.debug("connection closed with error during send: %s", e)
-            if self._conn is not conn:
-                return
-            code = _ConnectingCode.TRANSPORT_CLOSED
-            await self._disconnect(_code_number(code), _code_message(code), True)
         except exceptions.ProtocolError as e:
             logger.error("protocol error during send: %s", e)
             if self._conn is not conn:
