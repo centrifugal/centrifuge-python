@@ -2265,7 +2265,7 @@ class Client:
         logger.debug("disconnect push received")
         code = disconnect["code"]
         reconnect = not ((3500 <= code < 4000) or (4500 <= code < 5000))
-        await self._disconnect(code, disconnect["reason"], reconnect)
+        await self._disconnect(code, disconnect.get("reason", ""), reconnect)
 
     async def _process_reply(self, reply: Dict[str, Any]) -> None:
         if reply.get("id", 0) > 0:

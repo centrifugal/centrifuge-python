@@ -125,3 +125,35 @@ class TestUnsubscribePushWithoutReason(unittest.IsolatedAsyncioTestCase):
                 events, sub = await self._push(2000, use_protobuf)
                 self.assertEqual(events, [("UnsubscribedContext", 2000, "")])
                 self.assertEqual(sub.state, SubscriptionState.UNSUBSCRIBED)
+
+
+class TestDisconnectPushWithoutReason(unittest.IsolatedAsyncioTestCase):
+    async def test_code_decides(self):
+        # The same for a disconnect: 3000 reconnects, 3500 doesn't.
+        for use_protobuf in (True, False):
+            for code, event in ((3000, "ConnectingContext"), (3500, "DisconnectedContext")):
+                with self.subTest(use_protobuf=use_protobuf, code=code):
+                    server = FakeCentrifugoServer(use_protobuf=use_protobuf)
+                    await server.start()
+                    self.addAsyncCleanup(server.stop)
+                    client = Client(
+                        server.url, use_protobuf=use_protobuf, min_reconnect_delay=0.05
+                    )
+                    self.addAsyncCleanup(client.disconnect)
+                    await client.connect()
+                    await client.ready()
+                    events = []
+
+                    async def on_event(ctx, events=events):
+                        events.append((type(ctx).__name__, ctx.code, ctx.reason))
+
+                    client.events.on_connecting = on_event
+                    client.events.on_disconnected = on_event
+                    push = protocol.Push()
+                    push.disconnect.code = code
+                    await server.send_push(push)
+                    for _ in range(100):
+                        if events:
+                            break
+                        await asyncio.sleep(0.01)
+                    self.assertEqual(events, [(event, code, "")])
